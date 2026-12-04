@@ -2,6 +2,16 @@
 
 轻量级 macOS 原生悬浮额度监控挂件（`LSUIElement = true`，无 Dock 图标与菜单栏常驻图标），自动读取本地运行的 Antigravity Language Server 额度数据，以半透明毛玻璃胶囊的形式吸附在 Antigravity 窗口顶部标题栏，并随窗口移动、最小化或遮挡自动同步显隐。
 
+## 效果预览
+
+![悬浮胶囊](https://i.imgur.com/t1T8aS7.png)
+
+![主界面概览与额度详情](https://i.imgur.com/twRNxpD.png)
+
+![配速分析与单模型明细](https://i.imgur.com/OyfccPx.png)
+
+![悬浮窗位置微调与设置](https://i.imgur.com/SQQwOfM.png)
+
 ## 核心特性
 
 - **实时本地额度抓取**：自动探测本地 Antigravity 守护进程（`~/.gemini/antigravity/daemon/*.json` 及 `ps`/`lsof` 兜底），每 30 秒拉取周额度（Weekly Limit）、5 小时窗口（5h Limit）、订阅等级及单模型明细；获取失败时直接提示「获取不到」，不使用虚假 Mock 数据。
