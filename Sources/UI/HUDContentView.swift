@@ -185,7 +185,8 @@ struct HUDContentView: View {
             Text("\(Int(clamped.rounded()))%")
                 .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                 .monospacedDigit()
-                .frame(width: 26, alignment: .trailing)
+                .lineLimit(1)
+                .frame(width: 32, alignment: .trailing)
         }
     }
 }

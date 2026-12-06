@@ -2,7 +2,7 @@ import Foundation
 
 /// 加权时间配速计算引擎（区分工作日/周末并持久化动态基准速率）
 final class PaceAnalyzer {
-    static let defaultBaselineRate: Double = 1.8 // %/h
+    static let defaultBaselineRate: Double = 1.5 // %/h（按周约 59.5 有效工时校准）
 
     private enum Keys {
         static let baselineRate = "AntigravityHUD.baselineRatePerHour"
@@ -21,7 +21,11 @@ final class PaceAnalyzer {
     /// 获取当前持久化的历史基准消耗速率 (%/h)
     var baselineRatePerHour: Double {
         let stored = userDefaults.double(forKey: Keys.baselineRate)
-        return stored > 0 ? stored : Self.defaultBaselineRate
+        // 防止历史异常采样值（> 5.0%/h）污染配速评估
+        if stored > 0 && stored <= 5.0 {
+            return stored
+        }
+        return Self.defaultBaselineRate
     }
 
     /// 分析当前额度快照并输出配速建议
@@ -39,7 +43,7 @@ final class PaceAnalyzer {
         let status: PaceStatus
         if availableRate < 0.8 * baseline || snapshot.fiveHourRemainingPercent < 20.0 {
             status = .conserve
-        } else if availableRate >= 1.2 * baseline {
+        } else if availableRate >= baseline {
             status = .comfortable
         } else {
             status = .moderate
@@ -66,7 +70,7 @@ final class PaceAnalyzer {
     /// 计算从 `start` 到 `end` 的有效剩余工作时长 T_work
     /// - 周一至周五 09:30 - 20:00：权重 = 1.0（每天 10.5 小时）
     /// - 周一至周五其余时段：权重 = 0.0
-    /// - 周六、周日全天：每小时权重 = 1/24（每天约 1 小时修 bug）
+    /// - 周六、周日全天：每小时权重 = 3.5/24（每天约 3.5 小时）
     func calculateEffectiveWorkHours(from start: Date, to end: Date) -> Double {
         guard end > start else { return 0 }
 
@@ -115,9 +119,9 @@ final class PaceAnalyzer {
     /// 返回指定时间点对应的小时权重
     func weight(for date: Date) -> Double {
         let weekday = calendar.component(.weekday, from: date)
-        // Calendar.weekday: 1 = Sunday, 7 = Saturday；周末每天按 1 小时工作折算
+        // Calendar.weekday: 1 = Sunday, 7 = Saturday；周末每天按 3.5 小时工作折算
         if weekday == 1 || weekday == 7 {
-            return 1.0 / 24.0
+            return 3.5 / 24.0
         }
 
         let hour = calendar.component(.hour, from: date)
@@ -149,12 +153,15 @@ final class PaceAnalyzer {
         // 若额度增加（说明已重置），跳过本次速率统计
         guard consumed > 0 else { return }
 
-        let effectiveElapsed = max(0.05, calculateEffectiveWorkHours(from: lastDate, to: now))
+        // 必须累积至少 0.25 有效工时（15 分钟工作日工作时间）才更新基准速率，避免非工作时段/周末除以极小工时导致速率暴涨
+        let effectiveElapsed = calculateEffectiveWorkHours(from: lastDate, to: now)
+        guard effectiveElapsed >= 0.25 else { return }
+
         let observedRate = consumed / effectiveElapsed
-        let clampedObserved = min(10.0, max(0.3, observedRate))
+        let clampedObserved = min(5.0, max(0.5, observedRate))
 
         let currentBase = baselineRatePerHour
-        let alpha = 0.25
+        let alpha = 0.15
         let updatedBase = (1.0 - alpha) * currentBase + alpha * clampedObserved
         userDefaults.set(updatedBase, forKey: Keys.baselineRate)
     }
