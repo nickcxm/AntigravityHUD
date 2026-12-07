@@ -10,6 +10,9 @@ final class HUDViewModel: ObservableObject {
     @Published var isRefreshing: Bool = false
     @Published var isAccessibilityTrusted: Bool = false
     @Published var alwaysShowHUD: Bool = false
+    @Published var launchAtLogin: Bool = false
+    @Published var launchAtLoginRequiresApproval: Bool = false
+    @Published var launchAtLoginMessage: String?
     @Published var offsetX: Double = UserDefaults.standard.double(forKey: "AntigravityHUD.anchorOffsetX")
     @Published var offsetY: Double = UserDefaults.standard.double(forKey: "AntigravityHUD.anchorOffsetY")
     @Published var offsetSavedHint: Bool = false
@@ -27,6 +30,7 @@ final class HUDViewModel: ObservableObject {
     init(fetcher: QuotaFetcher, analyzer: PaceAnalyzer) {
         self.fetcher = fetcher
         self.analyzer = analyzer
+        refreshLaunchAtLoginStatus()
     }
 
     func refresh(manual: Bool = false) {
@@ -73,6 +77,31 @@ final class HUDViewModel: ObservableObject {
         offsetY = 0
         onOffsetSaved?(0, 0)
         offsetSavedHint = true
+    }
+
+    func refreshLaunchAtLoginStatus() {
+        let status = LaunchAtLoginManager.status
+        launchAtLogin = (status == .enabled)
+        launchAtLoginRequiresApproval = (status == .requiresApproval)
+        if status == .requiresApproval {
+            launchAtLoginMessage = "请在「系统设置 → 通用 → 登录项」中允许 AntigravityHUD 在后台运行。"
+        } else {
+            launchAtLoginMessage = nil
+        }
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            try LaunchAtLoginManager.setEnabled(enabled)
+            refreshLaunchAtLoginStatus()
+        } catch {
+            refreshLaunchAtLoginStatus()
+            launchAtLoginMessage = "设置开机自启动失败：\(error.localizedDescription)"
+        }
+    }
+
+    func openLoginItemsSettings() {
+        LaunchAtLoginManager.openLoginItemsSettings()
     }
 }
 

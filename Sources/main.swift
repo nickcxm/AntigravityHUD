@@ -60,8 +60,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        // 启动时打开主窗口展示详情与权限检测状态
+        // 开机刚登录自动启动且已授权辅助功能时静默驻留后台，否则打开主窗口
+        let isLikelyLoginLaunch = LaunchAtLoginManager.isEnabled
+            && (windowTracker?.recheckPermission() ?? false)
+            && ProcessInfo.processInfo.systemUptime < 180
+        if !isLikelyLoginLaunch {
+            openMainWindow()
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         openMainWindow()
+        return true
     }
 
     func applicationWillTerminate(_ notification: Notification) {

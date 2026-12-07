@@ -18,6 +18,12 @@ struct MainDashboardView: View {
             .padding(20)
         }
         .frame(minWidth: 460, minHeight: 540)
+        .onAppear {
+            viewModel.refreshLaunchAtLoginStatus()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            viewModel.refreshLaunchAtLoginStatus()
+        }
     }
 
     // MARK: - 顶部概览
@@ -361,6 +367,31 @@ struct MainDashboardView: View {
 
                 Divider()
 
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle("开机自动启动", isOn: Binding(
+                        get: { viewModel.launchAtLogin },
+                        set: { newValue in
+                            viewModel.setLaunchAtLogin(newValue)
+                        }
+                    ))
+                    .font(.system(size: 12))
+
+                    if let message = viewModel.launchAtLoginMessage {
+                        HStack(spacing: 8) {
+                            Text(message)
+                                .font(.system(size: 11))
+                                .foregroundColor(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if viewModel.launchAtLoginRequiresApproval {
+                                Button("打开登录项设置") {
+                                    viewModel.openLoginItemsSettings()
+                                }
+                                .font(.system(size: 11))
+                            }
+                        }
+                    }
+                }
+
                 Toggle("始终显示悬浮胶囊（调试）", isOn: Binding(
                     get: { viewModel.alwaysShowHUD },
                     set: { newValue in
@@ -384,7 +415,7 @@ struct MainDashboardView: View {
             }
             .padding(6)
         } label: {
-            Text("悬浮窗与调试选项")
+            Text("常规与悬浮窗设置")
                 .font(.system(size: 12, weight: .semibold))
         }
     }
