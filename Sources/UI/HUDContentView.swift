@@ -135,11 +135,13 @@ struct HUDContentView: View {
                     compactBarRow(
                         label: "周",
                         percent: analysis.snapshot.weeklyRemainingPercent,
+                        resetSeconds: max(0, analysis.snapshot.weeklyResetDate.timeIntervalSinceNow),
                         tint: analysis.status.accentColor
                     )
                     compactBarRow(
                         label: "5h",
                         percent: analysis.snapshot.fiveHourRemainingPercent,
+                        resetSeconds: max(0, analysis.snapshot.fiveHourResetDate.timeIntervalSinceNow),
                         tint: analysis.snapshot.fiveHourRemainingPercent < 20 ? .red : .accentColor
                     )
                 }
@@ -192,7 +194,12 @@ struct HUDContentView: View {
         }
     }
 
-    private func compactBarRow(label: String, percent: Double, tint: Color) -> some View {
+    private func compactBarRow(
+        label: String,
+        percent: Double,
+        resetSeconds: TimeInterval,
+        tint: Color
+    ) -> some View {
         let clamped = min(100, max(0, percent))
         return HStack(spacing: 4) {
             Text(label)
@@ -209,13 +216,35 @@ struct HUDContentView: View {
                         .frame(width: geo.size.width * (clamped / 100.0))
                 }
             }
-            .frame(width: 50, height: 3)
+            .frame(width: 48, height: 3)
 
             Text("\(Int(clamped.rounded()))%")
                 .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .lineLimit(1)
-                .frame(width: 32, alignment: .trailing)
+                .frame(width: 28, alignment: .trailing)
+
+            Text(formatCompactReset(resetSeconds))
+                .font(.system(size: 8.5, weight: .medium, design: .rounded))
+                .foregroundColor(.secondary)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .frame(width: 34, alignment: .trailing)
         }
+    }
+
+    private func formatCompactReset(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds))
+        let days = total / 86400
+        let hours = (total % 86400) / 3600
+        let minutes = (total % 3600) / 60
+        if days > 0 {
+            return "\(days)d\(hours)h"
+        }
+        if hours > 0 {
+            return "\(hours)h\(minutes)m"
+        }
+        return "\(minutes)m"
     }
 }
