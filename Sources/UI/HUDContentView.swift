@@ -222,7 +222,8 @@ struct HUDContentView: View {
                 .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .lineLimit(1)
-                .frame(width: 28, alignment: .trailing)
+                .minimumScaleFactor(0.85)
+                .frame(width: 34, alignment: .trailing)
 
             Text(formatCompactReset(resetSeconds))
                 .font(.system(size: 8.5, weight: .medium, design: .rounded))
