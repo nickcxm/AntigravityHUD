@@ -1,9 +1,41 @@
 import AppKit
 import SwiftUI
 
+/// 在非激活悬浮面板上持续追踪鼠标移入/移出的 NSHostingView
+private final class HoverTrackingHostingView<Content: View>: NSHostingView<Content> {
+    var onHoverChanged: ((Bool) -> Void)?
+    private var hoverTrackingArea: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = hoverTrackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        onHoverChanged?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        onHoverChanged?(false)
+    }
+}
+
 /// 无焦点抢占的悬浮 NSPanel 容器
 final class FloatingHUDPanel: NSPanel {
-    private let hostingView: NSHostingView<HUDContentView>
+    private let hostingView: HoverTrackingHostingView<HUDContentView>
+    private weak var viewModel: HUDViewModel?
     private var lastAnchorTopCenter: CGPoint = .zero
     private var isWindowVisible: Bool = false
 
@@ -11,8 +43,9 @@ final class FloatingHUDPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 
     init(viewModel: HUDViewModel) {
+        self.viewModel = viewModel
         let rootView = HUDContentView(viewModel: viewModel)
-        self.hostingView = NSHostingView(rootView: rootView)
+        self.hostingView = HoverTrackingHostingView(rootView: rootView)
 
         super.init(
             contentRect: NSRect(x: 0, y: 0, width: 150, height: 26),
@@ -27,8 +60,14 @@ final class FloatingHUDPanel: NSPanel {
         hasShadow = true
         hidesOnDeactivate = false
         isMovableByWindowBackground = false
+        acceptsMouseMovedEvents = true
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
 
+        hostingView.onHoverChanged = { [weak viewModel] hovering in
+            Task { @MainActor in
+                viewModel?.isHoveringHUD = hovering
+            }
+        }
         hostingView.translatesAutoresizingMaskIntoConstraints = false
         contentView = hostingView
     }
@@ -55,6 +94,10 @@ final class FloatingHUDPanel: NSPanel {
             if isVisible {
                 orderOut(nil)
             }
+            Task { @MainActor [weak viewModel] in
+                viewModel?.isHoveringHUD = false
+                viewModel?.isHoveringCloseButton = false
+            }
         }
     }
 
@@ -68,9 +111,10 @@ final class FloatingHUDPanel: NSPanel {
         let fittingSize = hostingView.fittingSize
         let width = max(110, fittingSize.width)
         let height = max(22, fittingSize.height)
+        let overflow = HUDContentView.closeButtonOverflow
 
-        var originX = anchorTopCenter.x - width / 2.0
-        var originY = anchorTopCenter.y - height
+        var originX = anchorTopCenter.x - (width - overflow) / 2.0
+        var originY = anchorTopCenter.y - (height - overflow)
 
         // 防止悬浮窗超出主屏幕或当前屏幕可见区域
         if let screen = NSScreen.screens.first(where: { $0.frame.contains(anchorTopCenter) }) ?? NSScreen.main {

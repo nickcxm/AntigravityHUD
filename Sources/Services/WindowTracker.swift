@@ -26,6 +26,8 @@ final class WindowTracker {
     private var axObserver: AXObserver?
     private var observedPID: pid_t?
     private var observedWindow: AXUIElement?
+    private var lastTargetAXFrame: CGRect?
+    private var lastTargetPID: pid_t?
 
     init() {
         let x = UserDefaults.standard.double(forKey: Keys.offsetX)
@@ -33,16 +35,39 @@ final class WindowTracker {
         self.anchorOffset = CGPoint(x: x, y: y)
     }
 
-    func setAnchorOffset(x: Double, y: Double) {
-        anchorOffset = CGPoint(x: x, y: y)
-        refreshTargetWindow()
+    @discardableResult
+    func setAnchorOffset(x: Double, y: Double) -> CGPoint {
+        let clampedX = clampedOffsetX(x)
+        anchorOffset = CGPoint(x: clampedX, y: y)
+        if let axFrame = lastTargetAXFrame, let pid = lastTargetPID {
+            let anchor = calculateCocoaAnchor(fromAXFrame: axFrame)
+            let state = TrackedWindowState(isVisible: true, anchorTopCenter: anchor, targetPID: pid)
+            if Thread.isMainThread {
+                onWindowStateChanged?(state)
+            } else {
+                emitState(state)
+            }
+        } else {
+            refreshTargetWindow()
+        }
+        return anchorOffset
     }
 
-    func saveAnchorOffset(x: Double, y: Double) {
-        anchorOffset = CGPoint(x: x, y: y)
-        UserDefaults.standard.set(x, forKey: Keys.offsetX)
-        UserDefaults.standard.set(y, forKey: Keys.offsetY)
-        refreshTargetWindow()
+    @discardableResult
+    func saveAnchorOffset(x: Double, y: Double) -> CGPoint {
+        let clamped = setAnchorOffset(x: x, y: y)
+        UserDefaults.standard.set(clamped.x, forKey: Keys.offsetX)
+        UserDefaults.standard.set(clamped.y, forKey: Keys.offsetY)
+        return clamped
+    }
+
+    private func clampedOffsetX(_ rawX: Double) -> Double {
+        guard let axFrame = lastTargetAXFrame else { return rawX }
+        let baseX = axFrame.maxX - 140
+        let minOffsetX = (axFrame.minX + 60) - baseX
+        let maxOffsetX = (axFrame.maxX - 60) - baseX
+        guard minOffsetX <= maxOffsetX else { return rawX }
+        return min(max(rawX, minOffsetX), maxOffsetX)
     }
 
     private let terminalBundleIDs: Set<String> = [
@@ -181,11 +206,15 @@ final class WindowTracker {
 
         guard let targetApp = findTargetApplication() else {
             detachObserver()
+            lastTargetAXFrame = nil
+            lastTargetPID = nil
             emitState(TrackedWindowState(isVisible: false, anchorTopCenter: .zero, targetPID: nil))
             return
         }
 
         if targetApp.isHidden {
+            lastTargetAXFrame = nil
+            lastTargetPID = targetApp.processIdentifier
             emitState(TrackedWindowState(isVisible: false, anchorTopCenter: .zero, targetPID: targetApp.processIdentifier))
             return
         }
@@ -196,26 +225,36 @@ final class WindowTracker {
 
         let appElement = AXUIElementCreateApplication(targetApp.processIdentifier)
         guard let windowElement = resolveTargetWindow(for: appElement) else {
+            lastTargetAXFrame = nil
+            lastTargetPID = targetApp.processIdentifier
             emitState(TrackedWindowState(isVisible: false, anchorTopCenter: .zero, targetPID: targetApp.processIdentifier))
             return
         }
 
         if isWindowMinimized(windowElement) {
+            lastTargetAXFrame = nil
+            lastTargetPID = targetApp.processIdentifier
             emitState(TrackedWindowState(isVisible: false, anchorTopCenter: .zero, targetPID: targetApp.processIdentifier))
             return
         }
 
         guard let axFrame = readWindowFrame(windowElement) else {
+            lastTargetAXFrame = nil
+            lastTargetPID = targetApp.processIdentifier
             emitState(TrackedWindowState(isVisible: false, anchorTopCenter: .zero, targetPID: targetApp.processIdentifier))
             return
         }
 
         // 若目标应用未激活且被其他全屏/前置窗口遮挡，自动隐藏悬浮窗
         if !targetApp.isActive && isOccludedByFrontmostWindow(targetPID: targetApp.processIdentifier, targetAXFrame: axFrame) {
+            lastTargetAXFrame = nil
+            lastTargetPID = targetApp.processIdentifier
             emitState(TrackedWindowState(isVisible: false, anchorTopCenter: .zero, targetPID: targetApp.processIdentifier))
             return
         }
 
+        lastTargetAXFrame = axFrame
+        lastTargetPID = targetApp.processIdentifier
         let anchor = calculateCocoaAnchor(fromAXFrame: axFrame)
         emitState(TrackedWindowState(isVisible: true, anchorTopCenter: anchor, targetPID: targetApp.processIdentifier))
     }
@@ -231,10 +270,12 @@ final class WindowTracker {
             return frontmost
         }
 
-        // 2. 其次在后台运行应用中查找 Antigravity 主窗口（排除自身）
+        // 2. 其次在后台运行应用中查找 Antigravity 主窗口（排除自身与后台辅助进程）
         let selfPID = ProcessInfo.processInfo.processIdentifier
         return runningApps.first { app in
-            guard app.processIdentifier != selfPID, !app.isTerminated else { return false }
+            guard app.processIdentifier != selfPID,
+                  !app.isTerminated,
+                  app.activationPolicy == .regular else { return false }
             let name = app.localizedName?.lowercased() ?? ""
             let bundleID = app.bundleIdentifier?.lowercased() ?? ""
             return (name.contains("antigravity") || bundleID.contains("antigravity")) && !name.contains("hud")
@@ -243,7 +284,9 @@ final class WindowTracker {
 
     private func matchesTargetApp(_ app: NSRunningApplication) -> Bool {
         let selfPID = ProcessInfo.processInfo.processIdentifier
-        guard app.processIdentifier != selfPID, !app.isTerminated else { return false }
+        guard app.processIdentifier != selfPID,
+              !app.isTerminated,
+              app.activationPolicy == .regular else { return false }
 
         let name = app.localizedName?.lowercased() ?? ""
         let bundleID = app.bundleIdentifier?.lowercased() ?? ""
@@ -287,6 +330,9 @@ final class WindowTracker {
             kAXMovedNotification,
             kAXResizedNotification,
             kAXFocusedWindowChangedNotification,
+            kAXMainWindowChangedNotification,
+            kAXWindowCreatedNotification,
+            kAXUIElementDestroyedNotification,
             kAXWindowMiniaturizedNotification,
             kAXWindowDeminiaturizedNotification,
             kAXApplicationHiddenNotification,
@@ -322,21 +368,57 @@ final class WindowTracker {
 
     // MARK: - AX 属性读取与坐标转换
 
+    private static let minMainWindowWidth: CGFloat = 480
+    private static let minMainWindowHeight: CGFloat = 320
+
+    /// 仅解析目标应用的标准主窗口，排除关于弹窗、对话框、浮动面板等辅助窗口
     private func resolveTargetWindow(for appElement: AXUIElement) -> AXUIElement? {
-        var focusedRef: CFTypeRef?
-        if AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &focusedRef) == .success,
-           let focused = focusedRef {
-            return (focused as! AXUIElement)
+        var mainRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(appElement, kAXMainWindowAttribute as CFString, &mainRef) == .success,
+           let mainWindow = mainRef {
+            let mainElement = mainWindow as! AXUIElement
+            if isMainStandardWindow(mainElement) {
+                return mainElement
+            }
         }
 
         var windowsRef: CFTypeRef?
-        if AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsRef) == .success,
-           let windows = windowsRef as? [AXUIElement],
-           let first = windows.first {
-            return first
+        guard AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsRef) == .success,
+              let windows = windowsRef as? [AXUIElement] else {
+            return nil
         }
 
-        return nil
+        let candidates = windows.filter { isMainStandardWindow($0) }
+        if let markedMain = candidates.first(where: { readBoolAttribute($0, attribute: kAXMainAttribute as CFString) }) {
+            return markedMain
+        }
+
+        return candidates.max { lhs, rhs in
+            let lFrame = readWindowFrame(lhs) ?? .zero
+            let rFrame = readWindowFrame(rhs) ?? .zero
+            return (lFrame.width * lFrame.height) < (rFrame.width * rFrame.height)
+        }
+    }
+
+    private func isMainStandardWindow(_ window: AXUIElement) -> Bool {
+        guard !isWindowMinimized(window) else { return false }
+        guard readStringAttribute(window, attribute: kAXRoleAttribute as CFString) == (kAXWindowRole as String) else {
+            return false
+        }
+        guard readStringAttribute(window, attribute: kAXSubroleAttribute as CFString) == (kAXStandardWindowSubrole as String) else {
+            return false
+        }
+        guard let frame = readWindowFrame(window) else { return false }
+        return frame.width >= Self.minMainWindowWidth && frame.height >= Self.minMainWindowHeight
+    }
+
+    private func readBoolAttribute(_ element: AXUIElement, attribute: CFString) -> Bool {
+        var valueRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attribute, &valueRef) == .success,
+              let num = valueRef as? NSNumber else {
+            return false
+        }
+        return num.boolValue
     }
 
     private func readWindowFrame(_ window: AXUIElement) -> CGRect? {

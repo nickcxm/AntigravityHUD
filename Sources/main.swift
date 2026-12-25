@@ -7,6 +7,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var mainWindow: NSWindow?
     private var windowTracker: WindowTracker?
     private var refreshTimer: Timer?
+    private var snoozeTimer: Timer?
+    private var snoozeUntil: Date?
     private var lastWindowState = TrackedWindowState(isVisible: false, anchorTopCenter: .zero, targetPID: nil)
     private var alwaysShowHUDForDebug = false
 
@@ -29,6 +31,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         vm.onOpenMainWindow = { [weak self] in
             self?.openMainWindow()
         }
+        vm.onTemporaryHideHUD = { [weak self] duration in
+            self?.temporarilyHideHUD(for: duration)
+        }
         vm.onRequestAccessibilityPermission = { [weak self] in
             self?.windowTracker?.openAccessibilitySettings()
         }
@@ -42,7 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         vm.onAlwaysShowChanged = { [weak self] enabled in
             guard let self else { return }
             self.alwaysShowHUDForDebug = enabled
-            self.panel?.updatePosition(state: self.lastWindowState, forceVisible: enabled)
+            self.applyHUDVisibility()
         }
         vm.onOffsetPreviewChanged = { [weak self] x, y in
             self?.windowTracker?.setAnchorOffset(x: x, y: y)
@@ -76,6 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         refreshTimer?.invalidate()
+        snoozeTimer?.invalidate()
         windowTracker?.stop()
     }
 
@@ -112,10 +118,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         tracker.onWindowStateChanged = { [weak self] state in
             guard let self else { return }
             self.lastWindowState = state
-            self.panel?.updatePosition(state: state, forceVisible: self.alwaysShowHUDForDebug)
+            self.applyHUDVisibility()
         }
         self.windowTracker = tracker
         tracker.start()
+    }
+
+    // MARK: - 临时隐藏与恢复
+
+    private var isTemporarilyHidden: Bool {
+        guard let snoozeUntil else { return false }
+        return Date() < snoozeUntil
+    }
+
+    private func temporarilyHideHUD(for duration: TimeInterval) {
+        snoozeTimer?.invalidate()
+        snoozeUntil = Date().addingTimeInterval(duration)
+        applyHUDVisibility()
+
+        snoozeTimer = Timer.scheduledTimer(withTimeInterval: duration, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            self.snoozeUntil = nil
+            self.snoozeTimer = nil
+            self.windowTracker?.refreshTargetWindow()
+            self.applyHUDVisibility()
+        }
+    }
+
+    private func applyHUDVisibility() {
+        if isTemporarilyHidden {
+            let hiddenState = TrackedWindowState(
+                isVisible: false,
+                anchorTopCenter: lastWindowState.anchorTopCenter,
+                targetPID: lastWindowState.targetPID
+            )
+            panel?.updatePosition(state: hiddenState, forceVisible: false)
+            return
+        }
+        panel?.updatePosition(state: lastWindowState, forceVisible: alwaysShowHUDForDebug)
     }
 }
 

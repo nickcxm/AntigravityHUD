@@ -16,16 +16,24 @@ final class HUDViewModel: ObservableObject {
     @Published var offsetX: Double = UserDefaults.standard.double(forKey: "AntigravityHUD.anchorOffsetX")
     @Published var offsetY: Double = UserDefaults.standard.double(forKey: "AntigravityHUD.anchorOffsetY")
     @Published var offsetSavedHint: Bool = false
+    @Published var isHoveringHUD: Bool = false
+    @Published var isHoveringCloseButton: Bool = false
+    @Published var isDraggingHUD: Bool = false
 
     private let fetcher: QuotaFetcher
     private let analyzer: PaceAnalyzer
+    private var dragStartScreenX: CGFloat?
+    private var dragStartOffsetX: Double = 0
+    private var didExceedDragThreshold: Bool = false
+
     var onLayoutChanged: (() -> Void)?
     var onOpenMainWindow: (() -> Void)?
+    var onTemporaryHideHUD: ((TimeInterval) -> Void)?
     var onRequestAccessibilityPermission: (() -> Void)?
     var onRecheckPermission: (() -> Void)?
     var onAlwaysShowChanged: ((Bool) -> Void)?
-    var onOffsetPreviewChanged: ((Double, Double) -> Void)?
-    var onOffsetSaved: ((Double, Double) -> Void)?
+    var onOffsetPreviewChanged: ((Double, Double) -> CGPoint?)?
+    var onOffsetSaved: ((Double, Double) -> CGPoint?)?
 
     init(fetcher: QuotaFetcher, analyzer: PaceAnalyzer) {
         self.fetcher = fetcher
@@ -64,18 +72,83 @@ final class HUDViewModel: ObservableObject {
         offsetX += dx
         offsetY += dy
         offsetSavedHint = false
-        onOffsetPreviewChanged?(offsetX, offsetY)
+        if let applied = onOffsetPreviewChanged?(offsetX, offsetY) {
+            offsetX = applied.x
+            offsetY = applied.y
+        }
     }
 
     func saveOffset() {
-        onOffsetSaved?(offsetX, offsetY)
+        if let applied = onOffsetSaved?(offsetX, offsetY) {
+            offsetX = applied.x
+            offsetY = applied.y
+        }
         offsetSavedHint = true
     }
 
     func resetOffset() {
         offsetX = 0
         offsetY = 0
-        onOffsetSaved?(0, 0)
+        if let applied = onOffsetSaved?(0, 0) {
+            offsetX = applied.x
+            offsetY = applied.y
+        }
+        offsetSavedHint = true
+    }
+
+    /// 鼠标横向拖拽悬浮条（基于屏幕绝对坐标，避免窗口移动导致的坐标反馈抖动）
+    func handleHorizontalDragChanged() {
+        let currentScreenX = NSEvent.mouseLocation.x
+        if dragStartScreenX == nil {
+            dragStartScreenX = currentScreenX
+            dragStartOffsetX = offsetX
+            didExceedDragThreshold = false
+        }
+
+        guard let startX = dragStartScreenX else { return }
+        let deltaX = currentScreenX - startX
+
+        if !didExceedDragThreshold {
+            guard abs(deltaX) >= 3 else { return }
+            didExceedDragThreshold = true
+            isDraggingHUD = true
+            isHoveringCloseButton = false
+        }
+
+        let rawX = dragStartOffsetX + Double(deltaX)
+        offsetSavedHint = false
+        if let applied = onOffsetPreviewChanged?(rawX, offsetY) {
+            offsetX = applied.x
+        } else {
+            offsetX = rawX
+        }
+    }
+
+    func handleHorizontalDragEnded() {
+        defer {
+            dragStartScreenX = nil
+            didExceedDragThreshold = false
+            isDraggingHUD = false
+        }
+
+        guard didExceedDragThreshold else {
+            onOpenMainWindow?()
+            return
+        }
+
+        let currentScreenX = NSEvent.mouseLocation.x
+        let finalRawX: Double
+        if let startX = dragStartScreenX {
+            finalRawX = (dragStartOffsetX + Double(currentScreenX - startX)).rounded()
+        } else {
+            finalRawX = offsetX.rounded()
+        }
+
+        if let applied = onOffsetSaved?(finalRawX, offsetY) {
+            offsetX = applied.x.rounded()
+        } else {
+            offsetX = finalRawX
+        }
         offsetSavedHint = true
     }
 
@@ -103,6 +176,12 @@ final class HUDViewModel: ObservableObject {
     func openLoginItemsSettings() {
         LaunchAtLoginManager.openLoginItemsSettings()
     }
+
+    func temporaryHideHUD(duration: TimeInterval = 10) {
+        isHoveringHUD = false
+        isHoveringCloseButton = false
+        onTemporaryHideHUD?(duration)
+    }
 }
 
 /// AppKit 毛玻璃材质包装
@@ -126,9 +205,51 @@ struct VisualEffectBackground: NSViewRepresentable {
 
 /// 精简毛玻璃 HUD：上面周额度进度条+百分比，下面 5h 额度进度条+百分比，右侧配速评估
 struct HUDContentView: View {
+    static let closeButtonOverflow: CGFloat = 5
+
     @ObservedObject var viewModel: HUDViewModel
 
+    private var shouldShowCloseButton: Bool {
+        viewModel.isHoveringHUD && !viewModel.isDraggingHUD
+    }
+
     var body: some View {
+        ZStack(alignment: .topTrailing) {
+            capsuleBody
+                .padding(.top, Self.closeButtonOverflow)
+                .padding(.trailing, Self.closeButtonOverflow)
+
+            Button {
+                viewModel.temporaryHideHUD(duration: 10)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 7.5, weight: .bold))
+                    .foregroundColor(.white.opacity(viewModel.isHoveringCloseButton ? 1.0 : 0.9))
+                    .frame(width: 14, height: 14)
+                    .background(
+                        Circle()
+                            .fill(Color.black.opacity(viewModel.isHoveringCloseButton ? 0.78 : 0.58))
+                    )
+                    .overlay(
+                        Circle()
+                            .strokeBorder(Color.white.opacity(0.32), lineWidth: 0.7)
+                    )
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help("临时关闭 10 秒")
+            .onHover { hovering in
+                viewModel.isHoveringCloseButton = hovering
+            }
+            .opacity(shouldShowCloseButton ? 1 : 0)
+            .scaleEffect(shouldShowCloseButton ? 1 : 0.75)
+            .allowsHitTesting(shouldShowCloseButton)
+            .animation(.easeInOut(duration: 0.14), value: shouldShowCloseButton)
+        }
+        .fixedSize()
+    }
+
+    private var capsuleBody: some View {
         HStack(spacing: 8) {
             if let analysis = viewModel.analysis {
                 VStack(alignment: .leading, spacing: 1.5) {
@@ -189,9 +310,15 @@ struct HUDContentView: View {
             Capsule(style: .continuous)
                 .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8)
         )
-        .onTapGesture {
-            viewModel.onOpenMainWindow?()
-        }
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    viewModel.handleHorizontalDragChanged()
+                }
+                .onEnded { _ in
+                    viewModel.handleHorizontalDragEnded()
+                }
+        )
     }
 
     private func compactBarRow(
